@@ -132,15 +132,21 @@ async def chat_endpoint(req: ChatRequest):
         intent=result_state.get("intent", "general"),
     )
 
+class StreamRequest(BaseModel):
+    message: str = ""
+    session_id: str = "default"
+    file: Optional[str] = None
+    filename: Optional[str] = None
+    history: str = "[]"
+
 # SSE streaming endpoint – uses the Ollama streaming implementation.
-@router.get("/stream")
-async def chat_stream(request: Request):
-    params = request.query_params
-    message = params.get("message", "")
-    session_id = params.get("session_id", "default")
-    file_b64 = params.get("file")
-    filename = params.get("filename")
-    history_raw = params.get("history", "[]")
+@router.post("/stream")
+async def chat_stream(req: StreamRequest):
+    message = req.message
+    session_id = req.session_id
+    file_b64 = req.file
+    filename = req.filename
+    history_raw = req.history
 
     if not session_id:
         raise HTTPException(status_code=400, detail="Missing session_id")

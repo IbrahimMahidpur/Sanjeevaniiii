@@ -36,26 +36,29 @@ const ChatWindow: React.FC<Props> = ({ language }) => {
     return () => document.removeEventListener('click', handleClickOutside);
   }, []);
 
+  // 1. Track which "send" we're currently streaming
+  const currentStreamId = useRef<number>(0);
+
   const { data: streamData, error, done } = useSSEStream(
     "/api/chat/stream",
     streamParams
   );
 
+  // 2. Guard the effect so stale streamData never writes to the bubble
   useEffect(() => {
     if (!isStreaming) return;
+    if (streamData === undefined || streamData === null) return;
+    // Only write if the string is non-empty (avoids the "" -> old-value flash)
+    if (streamData === "") return;
 
-    // Only update if we actually have new data
-    if (streamData !== undefined && streamData !== null) {
-      setMessages((prev) => {
-        const last = prev[prev.length - 1];
-        if (last && last.role === "assistant") {
-          // Only update if content actually changed
-          if (last.content === streamData) return prev;
-          return [...prev.slice(0, -1), { ...last, content: streamData }];
-        }
-        return prev;
-      });
-    }
+    setMessages((prev) => {
+      const last = prev[prev.length - 1];
+      if (last && last.role === "assistant") {
+        if (last.content === streamData) return prev; // no change
+        return [...prev.slice(0, -1), { ...last, content: streamData }];
+      }
+      return prev;
+    });
 
     if (done) {
       setIsStreaming(false);
@@ -67,12 +70,15 @@ const ChatWindow: React.FC<Props> = ({ language }) => {
   const handleSend = async () => {
     if (!input.trim() && !fileData) return;
 
+    const myStreamId = ++currentStreamId.current; // bump before anything
+
     const userMsg: Message = {
       role: "user",
       content: fileData ? `${input} [File: ${fileData.name}]` : input,
     };
-    setMessages((m) => [...m, userMsg]);
-    setMessages((m) => [...m, { role: "assistant", content: "" }]);
+    
+    // Add user message + EMPTY assistant placeholder
+    setMessages((m) => [...m, userMsg, { role: "assistant", content: "" }]);
     setIsStreaming(true);
 
     const currentInput = input;
@@ -93,14 +99,18 @@ const ChatWindow: React.FC<Props> = ({ language }) => {
       params.filename = currentFile.name;
     }
 
-    // Add conversation history
-    const historyForStream = messages.slice(-6).map(m => ({
-      role: m.role,
-      content: m.content.slice(0, 500) // truncate long messages
-    }));
+    // FIX Bug 3: Only pass user messages in history, truncate content hard
+    // This prevents the model from seeing its own previous long answer and echoing it
+    const historyForStream = messages
+      .slice(-8)
+      .filter((m) => m.role === "user") // <- only user turns
+      .map((m) => ({
+        role: m.role,
+        content: m.content.slice(0, 200), // tight truncation
+      }));
     params.history = JSON.stringify(historyForStream);
 
-    setStreamParams(params);
+    setStreamParams({ ...params, _id: String(myStreamId) }); // force new params object
   };
 
   const handleKeyDown = (e: React.KeyboardEvent) => {

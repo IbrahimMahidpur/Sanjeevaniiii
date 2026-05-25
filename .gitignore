@@ -58,3 +58,4 @@ rag/bm25_index.pkl
 rag/qdrant_data/
 *.sqlite
 *.pkl
+multilingual/lid.176.bin

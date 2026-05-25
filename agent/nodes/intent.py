@@ -17,36 +17,7 @@ from typing import Any, Dict
 
 import httpx
 
-try:
-    import fasttext
-except ImportError:
-    fasttext = None
-
-# ---------------------------------------------------------------------------
-# Helpers
-# ---------------------------------------------------------------------------
-
-_FASTTEXT_MODEL_PATH = Path("fasttext/lid.176.bin")
-_fasttext_model = None
-
-def _load_fasttext_model():
-    global _fasttext_model
-    if _fasttext_model is None:
-        if fasttext is not None and _FASTTEXT_MODEL_PATH.exists():
-            _fasttext_model = fasttext.load_model(str(_FASTTEXT_MODEL_PATH))
-        else:
-            _fasttext_model = None
-    return _fasttext_model
-
-def _detect_language(text: str) -> str:
-    """Return ISO‑639‑1 language code (e.g. ``en``, ``hi``)."""
-    model = _load_fasttext_model()
-    if model:
-        # fastText returns labels like "__label__en"
-        label = model.predict(text.replace("\n", " "), k=1)[0][0]
-        return label.split("__")[-1]
-    # Fallback – if any non‑ASCII characters assume non‑English, otherwise English
-    return "en" if all(ord(ch) < 128 for ch in text) else "non_en"
+from multilingual.detector import detect_language_style
 
 # ---------------------------------------------------------------------------
 # Intent classification via vLLM
@@ -77,7 +48,9 @@ async def _classify_intent_vllm(query: str) -> str:
 async def intent_node(state: Dict[str, Any]) -> Dict[str, Any]:
     query = state.get("query", "")
     # Language detection
-    state["user_language"] = _detect_language(query)
+    lang_info = detect_language_style(query)
+    state["user_language"] = lang_info["lang"]
+    state["response_mode"] = lang_info["response_mode"]
     # Intent classification
     try:
         intent = await _classify_intent_vllm(query)
