@@ -63,10 +63,14 @@ export function useSSEStream(
 
             try {
               const payload = JSON.parse(raw);
-              if (payload.token !== undefined) {
+              if (payload.token !== undefined && payload.token !== null) {
                 setData((prev) => prev + payload.token);
               }
-              if (payload.done) { setDone(true); reader.cancel(); return; }
+              if (payload.done === true) {
+                setDone(true);
+                reader.cancel();
+                return;
+              }
             } catch { /* ignore non-JSON */ }
           }
         }

@@ -96,13 +96,31 @@ async def chat_endpoint(req: ChatRequest):
         "error": None,
     }
 
-    graph = get_graph()
+    import httpx as _httpx, os as _os
+    _ollama_url = _os.getenv("OLLAMA_BASE_URL", "http://localhost:11434")
+    _llm_model = _os.getenv("LLM_MODEL", "gpt-oss:120b-cloud")
+    _mm_section = f"\n\nUploaded File Analysis:\n{multimodal_context}" if multimodal_context else ""
+    _payload = {
+        "model": _llm_model,
+        "messages": [
+            {"role": "system", "content": "You are Sanjeevani, an expert medical AI. Write complete words. Use markdown. Be thorough."},
+            {"role": "user", "content": f"{_mm_section}\n\nPatient Question: {req.message or 'Analyze this file and provide medical insights.'}"}
+        ],
+        "stream": False,
+        "options": {"temperature": 0.3, "num_predict": 8192, "num_ctx": 16384},
+    }
     try:
-        result_state = await graph.ainvoke(state)
+        async with _httpx.AsyncClient(timeout=120) as _client:
+            _resp = await _client.post(f"{_ollama_url}/api/chat", json=_payload)
+            _resp.raise_for_status()
+            _result_response = _resp.json()["message"]["content"]
     except Exception as e:
-        import traceback
-        traceback.print_exc()
-        raise HTTPException(status_code=500, detail=str(e))
+        _result_response = f"Error generating response: {str(e)}"
+    result_state = {
+        "validated_response": _result_response,
+        "messages": [],
+        "intent": "lab_report" if req.filename and req.filename.endswith(".pdf") else "symptom_check",
+    }
 
     # Persist updated session messages.
     session["messages"] = result_state.get("messages", [])
@@ -117,51 +135,53 @@ async def chat_endpoint(req: ChatRequest):
 # SSE streaming endpoint – uses the Ollama streaming implementation.
 @router.get("/stream")
 async def chat_stream(request: Request):
-    """SSE streaming endpoint.
-
-    Expected query parameters:
-    - message (str)
-    - session_id (str)
-    - file (optional base64 string)
-    - filename (optional string)
-    """
     params = request.query_params
-    message = params.get("message")
-    session_id = params.get("session_id")
+    message = params.get("message", "")
+    session_id = params.get("session_id", "default")
     file_b64 = params.get("file")
     filename = params.get("filename")
-    if not message or not session_id:
-        raise HTTPException(status_code=400, detail="Missing required parameters")
+    history_raw = params.get("history", "[]")
 
-    r = await get_redis_client()
-    session = await load_session(session_id, r)
+    if not session_id:
+        raise HTTPException(status_code=400, detail="Missing session_id")
+
+    # Parse history
+    try:
+        conv_history = json.loads(history_raw) if history_raw else []
+    except Exception:
+        conv_history = []
+
+    # Handle file
     multimodal_context = None
     if file_b64 and filename:
         try:
             file_bytes = base64.b64decode(file_b64)
             multimodal_context = await dispatch_file(file_bytes, filename)
         except Exception as e:
-            raise HTTPException(status_code=400, detail=f"Invalid file payload: {e}")
+            multimodal_context = f"File processing failed: {str(e)}"
 
     state = {
-        "messages": session.get("messages", []),
+        "messages": conv_history,
         "query": message,
         "session_id": session_id,
         "multimodal_context": multimodal_context,
         "intent": "",
         "retrieved_docs": [],
-        "generated_response": "",
-        "validated_response": "",
-        "user_language": "en",
-        "error": None,
+        "history": history_raw,
     }
 
-    # Import the streaming helper from the channel module.
     from channels.web import stream_response
 
-    # The generator yields properly formatted SSE events.
     async def event_generator():
         async for chunk in stream_response(state):
             yield chunk
 
-    return StreamingResponse(event_generator(), media_type="text/event-stream")
+    return StreamingResponse(
+        event_generator(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "X-Accel-Buffering": "no",
+            "Connection": "keep-alive",
+        }
+    )

@@ -21,7 +21,9 @@ const ChatWindow: React.FC<Props> = ({ language }) => {
   >(null);
   const [showAttachMenu, setShowAttachMenu] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const prevStreamData = useRef<string>("");
   const bottomRef = useRef<HTMLDivElement>(null);
+  const streamStarted = useRef<boolean>(false);
 
   // Close attach menu when clicking outside
   useEffect(() => {
@@ -35,25 +37,30 @@ const ChatWindow: React.FC<Props> = ({ language }) => {
   }, []);
 
   const { data: streamData, error, done } = useSSEStream(
-    "http://localhost:8080/chat/stream",
+    "/api/chat/stream",
     streamParams
   );
 
   useEffect(() => {
     if (!isStreaming) return;
-    if (streamData) {
+
+    // Only update if we actually have new data
+    if (streamData !== undefined && streamData !== null) {
       setMessages((prev) => {
         const last = prev[prev.length - 1];
         if (last && last.role === "assistant") {
-          const updated = { ...last, content: streamData };
-          return [...prev.slice(0, -1), updated];
+          // Only update if content actually changed
+          if (last.content === streamData) return prev;
+          return [...prev.slice(0, -1), { ...last, content: streamData }];
         }
         return prev;
       });
     }
+
     if (done) {
       setIsStreaming(false);
       setStreamParams(null);
+      streamStarted.current = false;
     }
   }, [streamData, done, isStreaming]);
 
@@ -73,62 +80,27 @@ const ChatWindow: React.FC<Props> = ({ language }) => {
     setInput("");
     setFileData(null);
 
+    // Always use SSE streaming — for both text and file uploads
+    streamStarted.current = false;
+
+    const params: Record<string, string> = {
+      message: currentInput || "Please analyze this file and provide medical insights.",
+      session_id: sessionId,
+    };
+
     if (currentFile) {
-      // File upload — use POST endpoint
-      try {
-        const res = await fetch("http://localhost:8080/chat", {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            "Accept-Language": language,
-          },
-          body: JSON.stringify({
-            message: currentInput || "Please analyze this file",
-            session_id: sessionId,
-            file: currentFile.b64,
-            filename: currentFile.name,
-          }),
-        });
-
-        if (!res.ok) {
-          const errText = await res.text();
-          console.error("POST error:", errText);
-          setMessages((m) => {
-            const last = m[m.length - 1];
-            if (last?.role === "assistant") {
-              return [...m.slice(0, -1), { role: "assistant", content: `Error: ${errText}` }];
-            }
-            return m;
-          });
-          setIsStreaming(false);
-          return;
-        }
-
-        const result = await res.json();
-        setMessages((m) => {
-          const last = m[m.length - 1];
-          if (last?.role === "assistant") {
-            return [...m.slice(0, -1), { role: "assistant", content: result.response }];
-          }
-          return m;
-        });
-      } catch (e: any) {
-        setMessages((m) => {
-          const last = m[m.length - 1];
-          if (last?.role === "assistant") {
-            return [...m.slice(0, -1), { role: "assistant", content: `Error: ${e.message}` }];
-          }
-          return m;
-        });
-      }
-      setIsStreaming(false);
-    } else {
-      // Text only — use SSE streaming
-      setStreamParams({
-        message: currentInput,
-        session_id: sessionId,
-      });
+      params.file = currentFile.b64;
+      params.filename = currentFile.name;
     }
+
+    // Add conversation history
+    const historyForStream = messages.slice(-6).map(m => ({
+      role: m.role,
+      content: m.content.slice(0, 500) // truncate long messages
+    }));
+    params.history = JSON.stringify(historyForStream);
+
+    setStreamParams(params);
   };
 
   const handleKeyDown = (e: React.KeyboardEvent) => {

@@ -1,4 +1,4 @@
-﻿import json
+import json
 import os
 import httpx
 
@@ -15,8 +15,16 @@ async def stream_response(state: dict):
     query = state.get("query", "")
     retrieved_docs = state.get("retrieved_docs", [])
     multimodal = state.get("multimodal_context", "")
+    history_raw = state.get("history", "[]")
 
     print(f"[web.py] Model: {LLM_MODEL} | Query: {query[:50]}")
+
+    # Parse history
+    import json as _json
+    try:
+        conv_history = _json.loads(history_raw) if isinstance(history_raw, str) else []
+    except Exception:
+        conv_history = []
 
     # RAG context
     context = ""
@@ -38,23 +46,24 @@ async def stream_response(state: dict):
 
 Patient Question: {query}
 
-Provide a comprehensive response with:
-## [Title]
-### Sections (Symptoms/Causes/Treatment)
-- **Bold** key terms
-- Specific values and details
-- Warning signs and when to seek care"""
+Provide a comprehensive, complete response. Do not stop mid-sentence.
+Use ## headers, **bold**, and bullet points."""
+
+    # Build messages with history
+    messages = [{"role": "system", "content": SYSTEM_PROMPT}]
+    for msg in conv_history[-6:]:
+        if isinstance(msg, dict) and msg.get("role") and msg.get("content"):
+            messages.append({"role": msg["role"], "content": msg["content"]})
+    messages.append({"role": "user", "content": user_message})
 
     payload = {
         "model": LLM_MODEL,
-        "messages": [
-            {"role": "system", "content": SYSTEM_PROMPT},
-            {"role": "user", "content": user_message},
-        ],
+        "messages": messages,
         "stream": True,
         "options": {
             "temperature": 0.3,
-            "num_predict": 2048,
+            "num_predict": 8192,
+            "num_ctx": 16384,
             "repeat_penalty": 1.1,
             "top_k": 40,
             "top_p": 0.9,
@@ -64,25 +73,25 @@ Provide a comprehensive response with:
     full_response = ""
     try:
         print(f"[web.py] Connecting to {OLLAMA_BASE_URL}/api/chat")
-        async with httpx.AsyncClient(timeout=180) as client:
+        async with httpx.AsyncClient(timeout=300) as client:
             async with client.stream("POST", f"{OLLAMA_BASE_URL}/api/chat", json=payload) as response:
                 print(f"[web.py] Status: {response.status_code}")
                 async for line in response.aiter_lines():
                     if line.strip():
                         try:
-                            chunk = json.loads(line)
+                            chunk = _json.loads(line)
                             token = chunk.get("message", {}).get("content", "")
                             if token:
                                 full_response += token
-                                yield f"data: {json.dumps({'token': token})}\n\n"
+                                yield f"data: {_json.dumps({'token': token})}\n\n"
                             if chunk.get("done"):
                                 break
-                        except json.JSONDecodeError:
+                        except _json.JSONDecodeError:
                             continue
     except Exception as e:
         print(f"[web.py] ERROR: {e}")
-        yield f"data: {json.dumps({'token': f'Error: {str(e)}'})}\n\n"
+        yield f"data: {_json.dumps({'token': f'Error: {str(e)}'})}\n\n"
 
     print(f"[web.py] Done. Length: {len(full_response)}")
-    yield f"data: {json.dumps({'done': True, 'full_response': full_response})}\n\n"
+    yield f"data: {_json.dumps({'done': True, 'full_response': full_response})}\n\n"
     yield "data: [DONE]\n\n"
